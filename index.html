@@ -1,0 +1,43 @@
+---
+---
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>My Games</title>
+<style>
+  :root { color-scheme: light dark; --bg:#eef1ff; --card:#fff; --text:#181a3a; --edge:#4b45d6; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#14152b; --card:#222447; --text:#f1f2ff; --edge:#9d98ff; }
+  }
+  body { margin:0; padding:24px; background:var(--bg); color:var(--text); font-family:system-ui,sans-serif; }
+  main { max-width:860px; margin:auto; }
+  input { box-sizing:border-box; width:100%; padding:12px; font:inherit; border:2px solid var(--edge); border-radius:8px; background:var(--card); color:var(--text); }
+  ul { list-style:none; padding:0; display:grid; gap:14px; grid-template-columns:repeat(auto-fill,minmax(180px,1fr)); }
+  a { display:block; padding:28px 16px; background:var(--card); color:inherit; text-decoration:none; text-transform:capitalize; font-weight:700; border-radius:10px; border-bottom:5px solid var(--edge); overflow-wrap:anywhere; }
+  a:hover, a:focus-visible { outline:3px solid var(--edge); }
+</style>
+</head>
+<body>
+<main>
+  <h1>My Games</h1>
+  <input id="search" type="search" placeholder="Search games" aria-label="Search games">
+  <ul id="games">
+    {% for file in site.static_files %}
+      {% if file.path contains '/games/' and file.extname == '.html' %}
+        <li><a href="{{ file.path | relative_url }}">{{ file.basename | replace: '-', ' ' | replace: '_', ' ' }}</a></li>
+      {% endif %}
+    {% endfor %}
+  </ul>
+</main>
+<script>
+  document.getElementById('search').addEventListener('input', function () {
+    var q = this.value.toLowerCase();
+    document.querySelectorAll('#games li').forEach(function (li) {
+      li.hidden = !li.textContent.toLowerCase().includes(q);
+    });
+  });
+</script>
+</body>
+</html>
