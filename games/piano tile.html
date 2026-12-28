@@ -1,0 +1,607 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Piano Tiles</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{width:100%;height:100%;background:#fff;overflow:hidden}
+body{font-family:system-ui,sans-serif;touch-action:none;user-select:none}
+#app{position:fixed;inset:0;width:100%;height:100%;background:#fff;display:flex;flex-direction:column}
+#top{height:52px;display:flex;justify-content:space-between;align-items:center;padding:0 12px;border-bottom:1px solid #eee;gap:8px}
+#top b{font-size:16px;letter-spacing:1px}
+#topRight{display:flex;align-items:center;gap:10px;font-size:13px;font-weight:700}
+#speedBadge{background:#f2f2f2;padding:3px 8px;border-radius:999px;font-size:11px;font-weight:800}
+input[type=file]{display:none}
+.addBtn{background:#000;color:#fff;padding:12px 24px;border-radius:999px;font-size:14px;font-weight:700;cursor:pointer;display:inline-block}
+#game{flex:1;position:relative;overflow:hidden;background:#fff}
+.col{position:absolute;top:0;bottom:0;width:25%;border-right:1px solid #eee}
+.col:nth-child(1){left:0}.col:nth-child(2){left:25%}.col:nth-child(3){left:50%}.col:nth-child(4){left:75%;border:0}
+.tile{position:absolute;width:25%;height:180px;background:#000;left:0;z-index:2}
+.tile.hit{background:#333}
+#overlay{position:absolute;inset:0;background:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;z-index:10;padding:20px;text-align:center;overflow-y:auto}
+#overlay h1{font-size:30px;letter-spacing:2px}
+#overlay p{font-size:13px;color:#777;line-height:1.5;max-width:340px}
+#overlayStats{font-size:14px;color:#222;line-height:1.6;display:none}
+#startBtn{background:#000;color:#fff;border:0;padding:16px 40px;font-size:17px;font-weight:800;border-radius:999px;cursor:pointer}
+.songCard{width:100%;max-width:340px;border:1px solid #eee;border-radius:14px;padding:12px;display:flex;justify-content:space-between;align-items:center;background:#fafafa;gap:10px;text-align:left}
+.songInfo{min-width:0;flex:1}
+.songInfo b{font-size:14px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#000}
+.songInfo small{color:#888;font-size:11px;display:block;margin-top:2px}
+.songActions{display:flex;align-items:center;flex-shrink:0}
+.playBtn{background:#000;color:#fff;border:0;padding:10px 16px;border-radius:999px;font-weight:700;font-size:13px;cursor:pointer}
+.delBtn{background:transparent;border:0;color:#aaa;font-size:16px;margin-left:8px;cursor:pointer;padding:4px 6px}
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="top">
+    <b>PIANO</b>
+    <div id="topRight">
+      <span id="speedBadge">1.0x</span>
+      <span id="combo">COMBO 0</span>
+      <span id="score">0</span>
+    </div>
+  </div>
+  <div id="game">
+    <div class="col"></div><div class="col"></div><div class="col"></div><div class="col"></div>
+    <div id="overlay">
+      <h1 id="overlayTitle">PIANO TILES</h1>
+      <p id="overlayStats"></p>
+      <p id="overlayText">Add music once. Saves in your browser.</p>
+      <div id="songList" style="width:100%;display:flex;flex-direction:column;gap:10px;align-items:center"></div>
+      <label class="addBtn" id="addMusicLabel">＋ ADD MUSIC<input type="file" id="fileInput" accept="audio/*,.mp3,.wav,.ogg,.m4a,.aac,.flac,.opus,.webm"></label>
+      <button id="startBtn" style="display:none">TAP TO START</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const BASE_TRAVEL_MS = 1500;
+const LEAD_SEC = BASE_TRAVEL_MS / 1000;
+const TILE_H = 180;
+
+let DB = null, songs = [], currentSong = null, playing = false, restartingRound = false;
+let score = 0, combo = 0, missStreak = 0, round = 1, speedMult = 1.0;
+let tiles = [], beatTimes = [], nextBeatIdx = 0, lastFrameTime = 0;
+let actx = null, audioEl = null, currentURL = null;
+
+const gameEl = document.getElementById('game');
+
+function goFS() {
+  try {
+    if (!document.fullscreenElement && !document.webkitFullscreenElement) {
+      const el = document.documentElement;
+      if (el.requestFullscreen) Promise.resolve(el.requestFullscreen()).catch(() => {});
+      else if (el.webkitRequestFullscreen) el.webkitRequestFullscreen();
+    }
+  } catch (e) {}
+}
+
+function openDB() {
+  return new Promise((res, rej) => {
+    const r = indexedDB.open('PianoDB', 2);
+    r.onupgradeneeded = e => {
+      const db = e.target.result;
+      if (!db.objectStoreNames.contains('songs')) {
+        db.createObjectStore('songs', { keyPath: 'id' });
+      }
+    };
+    r.onsuccess = e => { DB = e.target.result; res(); };
+    r.onerror = () => rej(r.error);
+  });
+}
+function getAllSongs() {
+  return new Promise(res => {
+    const tx = DB.transaction('songs', 'readonly');
+    const req = tx.objectStore('songs').getAll();
+    req.onsuccess = () => res(req.result || []);
+    req.onerror = () => res([]);
+  });
+}
+function saveSongToDB(s) {
+  return new Promise((res, rej) => {
+    const tx = DB.transaction('songs', 'readwrite');
+    tx.objectStore('songs').put(s);
+    tx.oncomplete = () => res();
+    tx.onerror = () => rej(tx.error);
+  });
+}
+function deleteSongFromDB(id) {
+  return new Promise(res => {
+    const tx = DB.transaction('songs', 'readwrite');
+    tx.objectStore('songs').delete(id);
+    tx.oncomplete = () => res();
+    tx.onerror = () => res();
+  });
+}
+
+function makeScoreKey(name, size) {
+  return (name || 'unknown') + '_' + (size || 0);
+}
+function getHigh(key) {
+  return parseInt(localStorage.getItem('high_' + key) || '0', 10);
+}
+function setHigh(key, v) {
+  try { localStorage.setItem('high_' + key, String(v)); } catch (e) {}
+}
+
+function inferMimeType(file) {
+  if (file.type) return file.type;
+  const ext = (file.name.split('.').pop() || '').toLowerCase();
+  const map = {
+    mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg',
+    m4a: 'audio/mp4', aac: 'audio/aac', flac: 'audio/flac',
+    opus: 'audio/opus', webm: 'audio/webm'
+  };
+  return map[ext] || 'audio/mpeg';
+}
+
+function renderList(customMessage) {
+  const list = document.getElementById('songList');
+  const textEl = document.getElementById('overlayText');
+  const addBtn = document.getElementById('addMusicLabel');
+  list.innerHTML = '';
+  addBtn.style.display = 'inline-block';
+
+  if (customMessage) {
+    textEl.textContent = customMessage;
+  } else if (songs.length === 0) {
+    textEl.innerHTML = 'No song saved yet.<br>Add music once, then tap Play.';
+  } else {
+    textEl.textContent = 'Your saved music (tap ▶ PLAY to start):';
+  }
+
+  songs.forEach((s, i) => {
+    const scoreKey = s.scoreKey || s.id;
+    const displayName = s.name || ('Song ' + (i + 1));
+    const card = document.createElement('div');
+    card.className = 'songCard';
+
+    const info = document.createElement('div');
+    info.className = 'songInfo';
+    const title = document.createElement('b');
+    title.textContent = displayName;
+    const meta = document.createElement('small');
+    meta.textContent = 'Best: ' + getHigh(scoreKey);
+    info.appendChild(title);
+    info.appendChild(meta);
+
+    const actions = document.createElement('div');
+    actions.className = 'songActions';
+    const playBtn = document.createElement('button');
+    playBtn.className = 'playBtn';
+    playBtn.textContent = '▶ PLAY';
+    playBtn.onclick = () => {
+      currentSong = s;
+      startGame();
+    };
+
+    const delBtn = document.createElement('button');
+    delBtn.className = 'delBtn';
+    delBtn.textContent = '✕';
+    delBtn.onclick = async e => {
+      e.stopPropagation();
+      await deleteSongFromDB(s.id);
+      songs = songs.filter(x => x.id !== s.id);
+      if (currentSong && currentSong.id === s.id) currentSong = null;
+      renderList();
+    };
+
+    actions.appendChild(playBtn);
+    actions.appendChild(delBtn);
+    card.appendChild(info);
+    card.appendChild(actions);
+    list.appendChild(card);
+  });
+}
+
+window.onload = async () => {
+  await openDB();
+  songs = await getAllSongs();
+  renderList();
+};
+
+document.getElementById('fileInput').onchange = async e => {
+  const f = e.target.files[0];
+  e.target.value = '';
+  if (!f) return;
+
+  try {
+    const buf = await f.arrayBuffer();
+    const blob = new Blob([buf], { type: inferMimeType(f) });
+    const song = {
+      id: 'song_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+      name: f.name,
+      size: f.size,
+      scoreKey: makeScoreKey(f.name, f.size),
+      blob,
+      created: Date.now()
+    };
+    await saveSongToDB(song);
+    songs.push(song);
+    currentSong = song;
+    renderList('Saved "' + f.name + '". Tap ▶ PLAY to start!');
+  } catch (err) {
+    renderList('Could not save this file. Try another audio file.');
+  }
+};
+
+function updateUI() {
+  document.getElementById('score').textContent = score;
+  document.getElementById('combo').textContent = 'COMBO ' + combo;
+  document.getElementById('speedBadge').textContent = speedMult.toFixed(1) + 'x';
+}
+
+function spawnTile(lane) {
+  const d = document.createElement('div');
+  d.className = 'tile';
+  d.style.left = (lane * 25) + '%';
+  d.style.top = '-190px';
+  d.addEventListener('pointerdown', ev => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    hitTile(d);
+  });
+  gameEl.appendChild(d);
+  tiles.push(d);
+}
+
+function hitTile(d) {
+  if (!playing || d.classList.contains('hit')) return;
+  d.classList.add('hit');
+  tiles = tiles.filter(t => t !== d);
+  score += 100;
+  combo++;
+  missStreak = 0;
+  updateUI();
+  setTimeout(() => d.remove(), 80);
+}
+
+function decodeBufferCompat(ctx, arrayBuf) {
+  return new Promise((res, rej) => {
+    try {
+      const p = ctx.decodeAudioData(arrayBuf.slice(0), res, rej);
+      if (p && typeof p.then === 'function') p.then(res).catch(rej);
+    } catch (e) {
+      rej(e);
+    }
+  });
+}
+
+function buildFallbackGrid(durationSec) {
+  const dur = (isFinite(durationSec) && durationSec > 3) ? durationSec : 120;
+  const startT = Math.min(LEAD_SEC, dur * 0.25);
+  const beats = [];
+  let lane = Math.floor(Math.random() * 4);
+  for (let t = startT; t < dur - 0.35; t += 0.55) {
+    lane = (lane + 1 + Math.floor(Math.random() * 2)) % 4;
+    beats.push({ time: t, lane });
+  }
+  return beats;
+}
+
+function getAudioDurationFallback(el) {
+  return new Promise(res => {
+    if (isFinite(el.duration) && el.duration > 0) return res(el.duration);
+    const done = () => {
+      el.removeEventListener('loadedmetadata', done);
+      clearTimeout(timer);
+      res(isFinite(el.duration) && el.duration > 0 ? el.duration : 120);
+    };
+    const timer = setTimeout(done, 1500);
+    el.addEventListener('loadedmetadata', done);
+  });
+}
+
+async function analyzeMusic(blob, elForFallback) {
+  let audioBuf = null;
+  const tmpCtx = new (window.AudioContext || window.webkitAudioContext)();
+  try {
+    const arrayBuf = await blob.arrayBuffer();
+    audioBuf = await decodeBufferCompat(tmpCtx, arrayBuf);
+  } catch (e) {
+    audioBuf = null;
+  } finally {
+    try { tmpCtx.close(); } catch (e) {}
+  }
+
+  if (!audioBuf) {
+    const dur = await getAudioDurationFallback(elForFallback);
+    return buildFallbackGrid(dur);
+  }
+
+  const sr = audioBuf.sampleRate;
+  const len = audioBuf.length;
+  const numCh = audioBuf.numberOfChannels;
+  const duration = audioBuf.duration;
+  const channels = [];
+  for (let c = 0; c < numCh; c++) channels.push(audioBuf.getChannelData(c));
+
+  const win = Math.max(1, Math.floor(sr * 0.045));
+  const stepSec = win / sr;
+  const rmsList = [];
+  const zcrList = [];
+
+  for (let i = 0; i < len; i += win) {
+    let sumSq = 0, zc = 0, prev = 0;
+    const end = Math.min(len, i + win);
+    const count = end - i;
+    for (let j = i; j < end; j++) {
+      let s = 0;
+      for (let c = 0; c < numCh; c++) s += channels[c][j];
+      const mono = s / numCh;
+      sumSq += mono * mono;
+      if (j > i && (mono > 0) !== (prev > 0)) zc++;
+      prev = mono;
+    }
+    rmsList.push(Math.sqrt(sumSq / count));
+    zcrList.push(zc / count);
+  }
+
+  const n = rmsList.length;
+  if (n < 10) return buildFallbackGrid(duration);
+
+  const agcHalf = Math.max(20, Math.round(3.0 / stepSec));
+  const normRms = new Array(n);
+  for (let i = 0; i < n; i++) {
+    let localPeak = 0.0025;
+    const a = Math.max(0, i - agcHalf);
+    const b = Math.min(n - 1, i + agcHalf);
+    for (let k = a; k <= b; k++) {
+      if (rmsList[k] > localPeak) localPeak = rmsList[k];
+    }
+    normRms[i] = rmsList[i] / localPeak;
+  }
+
+  const avgHalf = Math.max(6, Math.round(0.45 / stepSec));
+  const novelty = new Array(n).fill(0);
+  for (let i = 1; i < n; i++) {
+    let sum = 0, cnt = 0;
+    const a = Math.max(0, i - avgHalf);
+    const b = Math.min(n - 1, i + avgHalf);
+    for (let k = a; k <= b; k++) { sum += normRms[k]; cnt++; }
+    const localAvg = sum / cnt;
+    const energyFlux = Math.max(0, normRms[i] - localAvg * 1.05);
+    const zcrFlux = Math.abs(zcrList[i] - zcrList[i - 1]) * 0.6;
+    novelty[i] = energyFlux + zcrFlux;
+  }
+
+  const startTime = Math.min(LEAD_SEC, duration * 0.25);
+  const startIdx = Math.max(1, Math.ceil(startTime / stepSec));
+  const endIdx = Math.max(startIdx + 1, Math.floor((duration - 0.3) / stepSec));
+  const MIN_GAP = 0.28;
+  const MAX_GAP = 0.95;
+
+  const picked = [];
+  let lastTime = startTime - 0.6;
+
+  for (let i = startIdx; i < endIdx; i++) {
+    const t = i * stepSec;
+    const gap = t - lastTime;
+    if (gap < MIN_GAP) continue;
+
+    const isPeak = novelty[i] > 0.04 && novelty[i] >= novelty[i - 1] && novelty[i] > novelty[i + 1];
+    if (isPeak || gap >= MAX_GAP) {
+      let chosenIdx = i;
+      if (!isPeak && gap >= MAX_GAP) {
+        let bestN = -1;
+        const lookBack = Math.max(startIdx, i - Math.floor(0.35 / stepSec));
+        for (let k = lookBack; k <= i; k++) {
+          if (k * stepSec - lastTime >= MIN_GAP && novelty[k] > bestN) {
+            bestN = novelty[k];
+            chosenIdx = k;
+          }
+        }
+      }
+      const chosenTime = chosenIdx * stepSec;
+      if (chosenTime - lastTime >= MIN_GAP) {
+        picked.push({ time: chosenTime, zcr: zcrList[chosenIdx] });
+        lastTime = chosenTime;
+      }
+    }
+  }
+
+  if (picked.length < 4) return buildFallbackGrid(duration);
+
+  const zcrs = picked.map(p => p.zcr);
+  const minZ = Math.min(...zcrs);
+  const maxZ = Math.max(...zcrs);
+  const spanZ = Math.max(1e-5, maxZ - minZ);
+
+  let lastLane = -1, sameCount = 0;
+  return picked.map((p, idx) => {
+    let lane = Math.min(3, Math.max(0, Math.floor(((p.zcr - minZ) / spanZ) * 4)));
+    if (lane === lastLane) {
+      sameCount++;
+      if (sameCount >= 2) {
+        lane = (lane + 1 + (idx % 2)) % 4;
+        sameCount = 0;
+      }
+    } else {
+      sameCount = 0;
+    }
+    lastLane = lane;
+    return { time: p.time, lane };
+  });
+}
+
+function loop(timestamp) {
+  if (!playing) return;
+  if (!lastFrameTime) lastFrameTime = timestamp;
+  const dt = Math.min(80, Math.max(0, timestamp - lastFrameTime));
+  lastFrameTime = timestamp;
+
+  const currentTravelMs = BASE_TRAVEL_MS / speedMult;
+  const currentLeadSec = currentTravelMs / 1000;
+  const targetY = gameEl.clientHeight - (TILE_H / 2);
+  const distance = targetY - (-190);
+  const pxPerMs = distance / currentTravelMs;
+
+  for (const t of [...tiles]) {
+    if (!playing) break;
+    const y = parseFloat(t.style.top) + pxPerMs * dt;
+    t.style.top = y + 'px';
+    if (y > gameEl.clientHeight + 20) {
+      t.remove();
+      tiles = tiles.filter(x => x !== t);
+      combo = 0;
+      missStreak++;
+      updateUI();
+      if (missStreak >= 3) {
+        gameOver('Missed 3 in a row');
+        return;
+      }
+    }
+  }
+
+  if (!restartingRound && audioEl && beatTimes.length) {
+    const now = audioEl.currentTime;
+    while (nextBeatIdx < beatTimes.length && beatTimes[nextBeatIdx].time - currentLeadSec <= now) {
+      spawnTile(beatTimes[nextBeatIdx].lane);
+      nextBeatIdx++;
+    }
+  }
+
+  if (playing) requestAnimationFrame(loop);
+}
+
+function setAudioSpeed(el, mult) {
+  el.playbackRate = mult;
+  if ('preservesPitch' in el) el.preservesPitch = true;
+  else if ('mozPreservesPitch' in el) el.mozPreservesPitch = true;
+  else if ('webkitPreservesPitch' in el) el.webkitPreservesPitch = true;
+}
+
+async function onSongFinished() {
+  if (!playing || restartingRound) return;
+  restartingRound = true;
+  round++;
+  speedMult = Math.min(2.0, +(1 + (round - 1) * 0.1).toFixed(2));
+  updateUI();
+
+  try {
+    audioEl.currentTime = 0;
+    setAudioSpeed(audioEl, speedMult);
+    await audioEl.play();
+    nextBeatIdx = 0;
+    restartingRound = false;
+  } catch (e) {
+    restartingRound = false;
+    gameOver('Audio stopped');
+  }
+}
+
+async function beginPlayback() {
+  const ov = document.getElementById('overlay');
+  const sb = document.getElementById('startBtn');
+  audioEl.onended = onSongFinished;
+  audioEl.onerror = () => {
+    playing = false;
+    ov.style.display = 'flex';
+    document.getElementById('overlayTitle').textContent = 'FORMAT ERROR';
+    document.getElementById('overlayStats').style.display = 'none';
+    renderList('This audio file format could not be played in this browser.');
+  };
+
+  try {
+    setAudioSpeed(audioEl, speedMult);
+    await audioEl.play();
+    ov.style.display = 'none';
+    sb.style.display = 'none';
+    lastFrameTime = 0;
+    requestAnimationFrame(loop);
+  } catch (e) {
+    ov.style.display = 'flex';
+    document.getElementById('overlayText').textContent = 'Tap below to allow audio playback';
+    sb.style.display = 'block';
+    sb.textContent = 'TAP TO PLAY';
+    sb.onclick = () => {
+      goFS();
+      beginPlayback();
+    };
+  }
+}
+
+async function startGame() {
+  if (!currentSong) return;
+  goFS();
+
+  const ov = document.getElementById('overlay');
+  ov.style.display = 'flex';
+  document.getElementById('overlayTitle').textContent = 'PIANO TILES';
+  document.getElementById('overlayStats').style.display = 'none';
+  document.getElementById('overlayText').textContent = 'Analyzing "' + (currentSong.name || 'song') + '"... please wait';
+  document.getElementById('songList').innerHTML = '';
+  document.getElementById('addMusicLabel').style.display = 'none';
+  document.getElementById('startBtn').style.display = 'none';
+
+  if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)();
+  actx.resume().catch(() => {});
+  if (audioEl) { audioEl.pause(); audioEl.onended = null; audioEl.onerror = null; }
+  if (currentURL) { URL.revokeObjectURL(currentURL); currentURL = null; }
+
+  currentURL = URL.createObjectURL(currentSong.blob);
+  audioEl = new Audio(currentURL);
+  audioEl.preload = 'auto';
+  audioEl.volume = 1;
+  audioEl.muted = true;
+  try {
+    const p = audioEl.play();
+    if (p) await p.catch(() => {});
+    audioEl.pause();
+    audioEl.muted = false;
+    audioEl.currentTime = 0;
+  } catch (e) {
+    audioEl.muted = false;
+  }
+
+  beatTimes = await analyzeMusic(currentSong.blob, audioEl);
+  nextBeatIdx = 0;
+  lastFrameTime = 0;
+  score = 0;
+  combo = 0;
+  missStreak = 0;
+  round = 1;
+  speedMult = 1.0;
+  restartingRound = false;
+  updateUI();
+
+  tiles.forEach(t => t.remove());
+  tiles = [];
+  playing = true;
+
+  await beginPlayback();
+}
+
+function gameOver(reason) {
+  playing = false;
+  restartingRound = false;
+  if (audioEl) { audioEl.pause(); audioEl.onended = null; }
+
+  const scoreKey = currentSong ? (currentSong.scoreKey || currentSong.id) : null;
+  let high = scoreKey ? getHigh(scoreKey) : 0;
+  let isNew = false;
+  if (scoreKey && score > high) {
+    setHigh(scoreKey, score);
+    high = score;
+    isNew = true;
+  }
+
+  const ov = document.getElementById('overlay');
+  ov.style.display = 'flex';
+  document.getElementById('overlayTitle').textContent = 'GAME OVER';
+  const stats = document.getElementById('overlayStats');
+  stats.style.display = 'block';
+  stats.innerHTML = `${reason || 'Game Over'} • Round ${round} (${speedMult.toFixed(1)}x)<br>Score: <b>${score}</b> • Best: <b>${high}</b>${isNew ? ' 🔥 NEW BEST!' : ''}`;
+  document.getElementById('startBtn').style.display = 'none';
+
+  renderList();
+}
+</script>
+</body>
+</html>
