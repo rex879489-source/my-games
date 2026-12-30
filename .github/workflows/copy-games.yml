@@ -1,0 +1,26 @@
+name: Copy games
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/copy-games.yml']
+permissions:
+  contents: write
+jobs:
+  copy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          set -euo pipefail
+          base=https://raw.githubusercontent.com/rex879489-source
+          get() { curl -fsSL "$base/$1/$2/index.html" -o "games/$1.html"; }
+          get music-tiles 838e7943488ded09fcf1483c2c21e89bf22b0777
+          get zombie-last-stand 31ff75b46c4c8954c08e6e6b0839c65d3951d557
+          get RapidRoll 7f4174637ada3373a10ba5dc65f68306ffcce1b5
+          get RapidRollV2 ea6c954736e1f3564d189605c1ec7b42ea70f1ef
+          get pulsetiles 9fc0ed4eee406a912e332defa6efdb5747a966da
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add games
+          git commit -m "Add games from other repos"
+          git push
