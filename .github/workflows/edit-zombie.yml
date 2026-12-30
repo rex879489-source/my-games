@@ -1,0 +1,68 @@
+name: Edit zombie game
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/edit-zombie.yml']
+permissions:
+  contents: write
+jobs:
+  edit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          set -euo pipefail
+          cat > /tmp/edit.py <<'EOF'
+          import re
+          p = 'games/zombie-last-stand.html'
+          s = open(p, encoding='utf-8', newline='').read()
+          def rep(old, new):
+              global s
+              assert s.count(old) == 1, old
+              s = s.replace(old, new)
+
+          rep("scene.add(new THREE.HemisphereLight(0xdfeee5,0x33402f,.95));",
+              "const hemi=new THREE.HemisphereLight(0xdfeee5,0x33402f,.95);scene.add(hemi);")
+
+          sky = "box(0xfff3c4,3,3,3,-30,28,-45).material=new THREE.MeshBasicMaterial({color:0xfff3c4,fog:false});"
+          rep(sky, """const orb=box(0xfff3c4,3,3,3,-30,28,-45);orb.material=new THREE.MeshBasicMaterial({color:0xfff3c4,fog:false});
+          const sp3=[];for(let i=0;i<250;i++){const a=R()*6.283,y=15+R()*55,d=Math.sqrt(6400-y*y);sp3.push(Math.cos(a)*d,y,Math.sin(a)*d)}
+          const stars=new THREE.Points(new THREE.BufferGeometry().setAttribute('position',new THREE.Float32BufferAttribute(sp3,3)),new THREE.PointsMaterial({color:0xffffff,size:.35,fog:false}));scene.add(stars);
+          // sky, sky light, ground light, strength, sun colour, strength, sun or moon colour, x, y, z
+          const TIMES={Morning:[0xe8b89a,0xffe6d0,0x3a4030,.85,0xffd2a0,.6,0xffe0a0,-45,14,-30],
+          Noon:[0x8ec5e8,0xeef7ff,0x4a5038,1.05,0xffffff,.75,0xfffbe6,-8,50,-25],
+          Evening:[0xc9663f,0xffc49a,0x3a2c30,.75,0xff8a3c,.65,0xff7a30,45,14,-30],
+          Night:[0x0b1226,0x8ea4d8,0x1a2030,.55,0x9db4ff,.3,0xdfe6ff,-30,32,-45]};
+          function setTime(){const h=new Date().getHours(),test=location.hash.slice(1).toLowerCase();
+           const name=Object.keys(TIMES).find(k=>k.toLowerCase()==test)||(h>=5&&h<11?'Morning':h>=11&&h<17?'Noon':h>=17&&h<20?'Evening':'Night');
+           const [bg,hs,hg,hi,sc,si,oc,x,y,z]=TIMES[name];
+           scene.background.set(bg);scene.fog.color.set(bg);hemi.color.set(hs);hemi.groundColor.set(hg);hemi.intensity=hi;
+           sun.color.set(sc);sun.intensity=si;sun.position.set(x,y,z);orb.material.color.set(oc);orb.position.set(x,y,z);
+           stars.visible=name=='Night';return name}
+          setTime();setInterval(setTime,60000);""")
+
+          flash = "const flash=box(0xffdd66,.09,.09,.09,0,0,0,gun);flash.material=new THREE.MeshBasicMaterial({color:0xffdd66});"
+          rep(flash, flash + """
+          [[3.2,.3,.3],[.3,3.2,.3],[.7,.7,3.4]].forEach(([w,h,d])=>box(0xffaa22,w,h,d,0,0,0,flash).material=new THREE.MeshBasicMaterial({color:0xffaa22}));
+          const muzzle=new THREE.PointLight(0xffaa33,0,12);muzzle.position.set(.22,-.2,-1);cam.add(muzzle);
+          let rc=0,kick=0,fl=0;""")
+
+          rep("model();say('Survive');", "model();rc=kick=0;say('Survive the '+setTime().toLowerCase());")
+          rep("flash.visible=true;setTimeout(()=>flash.visible=false,40);",
+              "flash.visible=true;fl=.05;flash.rotation.z=R()*6.283;flash.scale.setScalar(.07+w.len*.05+R()*.02);muzzle.intensity=2.5;")
+          rep("P.pitch+=Math.min(.006,w.sp*.15)}",
+              "P.pitch+=Math.min(.006,w.sp*.15);rc=Math.min(.12,rc+(.008+w.len*.025)*(aim()?.6:1));kick=Math.min(1,kick+.35+w.len*.5)}")
+          rep("cam.rotation.set(P.pitch,P.yaw,0);",
+              "const d=Math.exp(-dt*11);rc*=d;kick*=d;fl-=dt;if(fl<=0){flash.visible=false;muzzle.intensity=0}cam.rotation.set(P.pitch+rc,P.yaw,0);")
+          rep("gun.position.set(A?-.22:0,A?.12:0,0);",
+              "gun.position.set(A?-.22:0,A?.12:0,kick*(A?.05:.12));gun.rotation.x=kick*(A?.02:.12);")
+
+          open(p, 'w', encoding='utf-8', newline='').write(s)
+          open('/tmp/game.js', 'w').write(re.findall(r'<script>(.*?)</script>', s, re.S)[-1])
+          EOF
+          python3 /tmp/edit.py
+          node --check /tmp/game.js
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Add muzzle flash, recoil and time of day" games/zombie-last-stand.html
+          git push
